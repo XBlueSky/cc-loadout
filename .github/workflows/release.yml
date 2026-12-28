@@ -3,8 +3,8 @@ name: Release
 on:
   push:
     branches: [master]
-  # Lets you re-run asset upload for the current Cargo.toml version without
-  # waiting for a new release commit.
+  # Lets you fill in assets the current Cargo.toml version's release is still
+  # missing, without waiting for a new release commit.
   workflow_dispatch:
 
 permissions:
@@ -80,58 +80,70 @@ jobs:
           git push origin "$branch"
           echo "synced plugin version files to ${version} on ${branch}"
 
-  # Decide whether there is a release awaiting binaries. Derived from
-  # Cargo.toml + the GitHub API rather than from action outputs, so it stays
-  # correct on a manual workflow_dispatch too.
+  # Decide which binaries the current version's release is still missing.
+  # Derived from Cargo.toml + the GitHub API rather than from action outputs, so
+  # it stays correct on a manual workflow_dispatch too.
+  #
+  # Only missing ones: between a release and the next version bump every push to
+  # master lands here with the version already released, and rebuilding then
+  # would replace published binaries with unreleased code under the old number.
+  #
+  # Target list, runner choice and asset layout are kept identical to
+  # XBlueSky/cc-uplink, so a plugin launcher that pins one repo's binaries can
+  # resolve the other's with the same uname -> target mapping.
+  #   - musl => fully static: runs on any Linux with kernel >= 3.2, including
+  #     old-glibc hosts that gnu builds from ubuntu-22.04+ runners
+  #     (glibc >= 2.35) cannot reach.
+  #   - macos-latest rather than a numbered image: those get retired, and a
+  #     retired label cancels the job. x86_64 is cross-compiled on Apple Silicon
+  #     (SDKs are multi-arch).
   check:
     name: check for release
     runs-on: ubuntu-latest
     needs: [release-plz]
     outputs:
       tag: ${{ steps.probe.outputs.tag }}
+      missing: ${{ steps.probe.outputs.missing }}
     steps:
       - uses: actions/checkout@v5
       - id: probe
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGETS: |
+            [
+              {"os": "ubuntu-latest", "target": "x86_64-unknown-linux-musl"},
+              {"os": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-musl"},
+              {"os": "macos-latest", "target": "x86_64-apple-darwin"},
+              {"os": "macos-latest", "target": "aarch64-apple-darwin"}
+            ]
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           [ -n "$version" ] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
-          if gh release view "v${version}" >/dev/null 2>&1; then
-            echo "tag=v${version}" >> "$GITHUB_OUTPUT"
-            echo "release v${version} exists — will attach binaries"
+          if have="$(gh release view "v${version}" --json assets --jq '[.assets[].name]' 2>/dev/null)"; then
+            missing="$(jq -cn --argjson targets "$TARGETS" --argjson have "$have" \
+              '[$targets[] | select(["cc-loadout-\(.target).tar.gz", "cc-loadout-\(.target).sha256"] - $have != [])]')"
+            echo "release v${version} exists — missing binaries: ${missing}"
           else
-            echo "tag=" >> "$GITHUB_OUTPUT"
+            missing='[]'
             echo "no release for v${version} yet — nothing to attach"
           fi
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+          echo "missing=${missing}" >> "$GITHUB_OUTPUT"
 
-  # Target list, runner choice and asset layout are kept identical to
-  # XBlueSky/cc-uplink, so a plugin launcher that pins one repo's binaries can
-  # resolve the other's with the same uname -> target mapping.
   assets:
     name: ${{ matrix.target }}
     needs: [check]
-    if: needs.check.outputs.tag != ''
+    if: needs.check.outputs.missing != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # musl => fully static: runs on any Linux with kernel >= 3.2,
-          # including old-glibc hosts that gnu builds from ubuntu-22.04+
-          # runners (glibc >= 2.35) cannot reach.
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-          # macos-13 (last Intel runner) is retired — cross-compile the
-          # x86_64 slice on Apple Silicon instead (SDKs are multi-arch).
-          - os: macos-14
-            target: x86_64-apple-darwin
-          - os: macos-14
-            target: aarch64-apple-darwin
+        include: ${{ fromJSON(needs.check.outputs.missing) }}
     steps:
+      # Build what was tagged, not whatever master has moved on to since.
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.check.outputs.tag }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -164,6 +176,8 @@ jobs:
             shasum -a 256 "$asset" > "$sum"
           fi
           cat "$sum"
+      # --clobber only ever replaces half of an interrupted upload: a target
+      # with both files present never reaches this job.
       - name: upload to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
