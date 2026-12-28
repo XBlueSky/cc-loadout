@@ -19,7 +19,10 @@ use crate::util::atomicfile;
 /// checkout) or a `gitdir:` file (a worktree/submodule), and to prune `.repo`
 /// and build-output trees. Every v2 cache is missing those repos and carries the
 /// tooling clones.
-pub const SCAN_CACHE_VERSION: u32 = 3;
+///
+/// v4: glob rules stopped matching files git ignores. A v3 cache still credits
+/// repos with globs that only hit inside their ignored scratch dirs.
+pub const SCAN_CACHE_VERSION: u32 = 4;
 
 /// The cached result of one `s`/Rescan: which roots were walked, what repos were
 /// found, and when (epoch seconds). Keyed on `roots` — a cache whose roots no

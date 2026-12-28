@@ -180,8 +180,29 @@ pub(crate) fn contains_word(haystack: &str, word: &str) -> bool {
 }
 
 /// Dirent budget for a single `globs_exist` walk: caps worst-case cost on huge
-/// repos (the profile-view perf hot path) instead of walking unbounded.
+/// repos (the profile-view perf hot path) instead of walking unbounded. Only
+/// entries `source_walk` yields are charged.
 pub(crate) const GLOB_WALK_BUDGET: usize = 200_000;
+
+/// Walk the files that make up `root`'s own source: everything git would not
+/// ignore, minus the dirs `scan::is_pruned_dir` names.
+///
+/// Honouring `.gitignore` is what keeps a scratch dir full of other projects'
+/// checkouts from lending their profiles to this repo. It cannot be replaced by
+/// stopping at nested `.git` entries: such a dir may hold plain copies too.
+fn source_walk(root: &Path) -> ignore::Walk {
+    ignore::WalkBuilder::new(root)
+        // Hidden dirs can be source (`.vitepress/theme/*.vue`).
+        .hidden(false)
+        // `.ignore` files are search-tool preferences, not a statement about
+        // what belongs to the repo.
+        .ignore(false)
+        .filter_entry(|e| {
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            !(is_dir && crate::profile::scan::is_pruned_dir(&e.file_name().to_string_lossy()))
+        })
+        .build()
+}
 
 /// Answer whether each of `patterns` matches some file name in a single walk
 /// of `root`, spending at most `budget` dirents. Returns the per-pattern hits
@@ -200,50 +221,31 @@ pub(crate) fn globs_exist(
     }
 
     let mut budget_left = budget;
-    let mut exhausted = false;
-    let mut stack = vec![root.to_path_buf()];
-    'walk: while let Some(dir) = stack.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            if budget_left == 0 {
-                exhausted = true;
-                break 'walk;
-            }
-            budget_left -= 1;
+    // Unreadable entries are skipped; depth 0 is `root` itself.
+    for entry in source_walk(root).flatten().filter(|e| e.depth() > 0) {
+        if budget_left == 0 {
+            return (hits, true);
+        }
+        budget_left -= 1;
 
-            let ft = match entry.file_type() {
-                Ok(t) => t,
-                Err(_) => continue,
-            };
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if ft.is_dir() {
-                // Shared with repo enumeration so the two walks can't drift; see
-                // `scan::is_pruned_dir` for why each name is on the list.
-                if crate::profile::scan::is_pruned_dir(&name) {
-                    continue;
-                }
-                stack.push(entry.path());
-            } else if ft.is_file() {
-                let matched: Vec<&str> = remaining
-                    .iter()
-                    .filter(|p| name_matches_glob(&name, p))
-                    .copied()
-                    .collect();
-                for p in matched {
-                    remaining.remove(p);
-                    hits.insert(p.to_string(), true);
-                }
-                if remaining.is_empty() {
-                    break 'walk;
-                }
-            }
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy();
+        let matched: Vec<&str> = remaining
+            .iter()
+            .filter(|p| name_matches_glob(&name, p))
+            .copied()
+            .collect();
+        for p in matched {
+            remaining.remove(p);
+            hits.insert(p.to_string(), true);
+        }
+        if remaining.is_empty() {
+            break;
         }
     }
-    (hits, exhausted)
+    (hits, false)
 }
 
 pub(crate) fn glob_exists(root: &Path, pattern: &str) -> bool {
@@ -346,6 +348,57 @@ mod tests {
         // A real top-level source file still matches.
         std::fs::write(root.join("main.rs"), "fn main() {}").unwrap();
         assert!(glob_exists(root, "*.rs"), "real source still matches");
+    }
+
+    #[test]
+    fn glob_ignores_files_git_ignores() {
+        // A gitignored scratch dir holding a plain copy of another project (no
+        // `.git` of its own) must not lend that project's profile to this repo.
+        // `.git/info/exclude` is the same statement made locally.
+        for ignore_file in [".gitignore", ".git/info/exclude"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join(".git/info")).unwrap();
+            std::fs::write(root.join(ignore_file), "scratch/\n").unwrap();
+            std::fs::create_dir_all(root.join("scratch/copy/site")).unwrap();
+            std::fs::write(root.join("scratch/copy/site/App.vue"), "x").unwrap();
+            assert_eq!(
+                detect_profiles(root, &cfg()),
+                Vec::<String>::new(),
+                "{ignore_file} must hide scratch/ from detection"
+            );
+
+            // The repo's own source still counts.
+            std::fs::write(root.join("Own.vue"), "x").unwrap();
+            assert_eq!(detect_profiles(root, &cfg()), vec!["frontend".to_string()]);
+        }
+    }
+
+    #[test]
+    fn glob_descends_into_hidden_source_dirs() {
+        // VitePress keeps its Vue theme in `.vitepress/`; hidden is not ignored.
+        let dir = tempfile::tempdir().unwrap();
+        let theme = dir.path().join("site/.vitepress/theme");
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        std::fs::create_dir_all(&theme).unwrap();
+        std::fs::write(theme.join("Layout.vue"), "x").unwrap();
+        assert!(glob_exists(dir.path(), "*.vue"));
+    }
+
+    #[test]
+    fn worktree_under_an_ignored_dir_is_judged_by_its_own_files() {
+        // Worktrees live in `.claude/worktrees/`, which the enclosing repo
+        // ignores. That rule describes the outer repo's tree; applied to the
+        // worktree itself it would blank out every glob match there.
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path();
+        std::fs::create_dir_all(outer.join(".git")).unwrap();
+        std::fs::write(outer.join(".gitignore"), ".claude/\n*.vue\n").unwrap();
+        let wt = outer.join(".claude/worktrees/wt");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        std::fs::write(wt.join("src/App.vue"), "x").unwrap();
+        assert!(glob_exists(&wt, "*.vue"));
     }
 
     #[test]

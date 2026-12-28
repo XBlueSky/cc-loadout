@@ -238,7 +238,7 @@ cc-loadout profile apply --all --dry-run --json \
 
 Profile 放在 `~/.claude/profiles/profiles.json`(可用 `$CC_LOADOUT_PROFILES` 覆寫路徑)。最簡單的建立方式是 `cc-loadout profile init`(或 `/cc-loadout:init` skill),它會掃描你的 repo 並帶你走過各個選擇。若想改用手寫,從隨附的 `profiles.example.json` 開始。Universal plugin 在每個 repo 都啟用;profile 在上面疊加、可堆疊。透過 `profile init` 寫 `profiles.json` 時,也會調整 `~/.claude/settings.json` 裡的全域啟用集(universal plugin 保持開著,其它受管理的 plugin 在那裡關掉),讓它們不再每個 repo 都載;`apply` 接著在本地把每個 repo 對應的 plugin 開回來。
 
-每個 profile 的 `detect` 區塊支援 `path_prefixes`、`marker_files`、`marker_globs`,以及 `content`(一串 `{ "file": …, "word": … }` 配對 —— 某個檔案含某個字)。這正好對應 Rules 分頁編輯的四種規則類型(`path under` / `has file` / `has any` / `contains`)。舊設定可能還帶著 `package_json_deps` / `deps_keywords`;它們仍會命中,TUI 會以唯讀方式顯示,讓你可以把它們改寫成 `content` 規則。
+每個 profile 的 `detect` 區塊支援 `path_prefixes`、`marker_files`、`marker_globs`,以及 `content`(一串 `{ "file": …, "word": … }` 配對 —— 某個檔案含某個字)。這正好對應 Rules 分頁編輯的四種規則類型(`path under` / `has file` / `has any` / `contains`)。舊設定可能還帶著 `package_json_deps` / `deps_keywords`;它們仍會命中,TUI 會以唯讀方式顯示,讓你可以把它們改寫成 `content` 規則。`marker_globs` 會跳過被 git 忽略的檔案,所以 gitignore 掉的暫存目錄不會影響 repo 命中哪個 profile。
 
 下面這個範例是**起點,不是推薦** —— 這四個 profile 存在的目的是示範四種偵測規則,而不是因為你需要那些特定的 plugin。把 `scan_roots` 指到你放 repo 的絕對路徑(注意:`~` **不會**被展開 —— 用完整路徑),然後把那些 profile 換成適合你工作的 plugin 分組。引擎對任何 plugin、語言或框架都沒有內建認知;下面每一個名稱都只來自這份 JSON。
 
