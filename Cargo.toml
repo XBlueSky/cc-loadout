@@ -21,6 +21,7 @@ anyhow = "1"
 time = { version = "0.3", features = ["local-offset", "formatting"] }
 ratatui = "0.29"
 uuid = { version = "1.20.0", features = ["v4"] }
+ignore = "0.4"
 
 [dev-dependencies]
 assert_cmd = "2"

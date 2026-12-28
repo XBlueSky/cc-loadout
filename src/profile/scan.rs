@@ -39,6 +39,9 @@ pub fn is_pruned_dir(name: &str) -> bool {
 /// Find git repos (dirs containing a `.git` entry) under `root`, up to `max_depth`.
 /// A repo's `.git` is not descended into, but the repo's other subdirs ARE walked
 /// (so nested repos are found) — matching `find -maxdepth N -name .git -prune`.
+///
+/// Unlike glob detection this does NOT honour `.gitignore`: worktrees sit in
+/// ignored dirs (`.claude/worktrees/`) and still need a loadout of their own.
 pub fn find_git_repos(root: &Path, max_depth: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk(root, 0, max_depth, &mut out);
