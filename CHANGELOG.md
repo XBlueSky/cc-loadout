@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.30] - 2026-12-28
+
+### Bug Fixes
+
+- bump serde_json to 1.0.157
+- skip gitignored files in glob rules
+
+### CI/CD
+
+- only build missing release assets
+
 ## [0.1.29] - 2026-10-02
 
 ### Bug Fixes
